@@ -5190,7 +5190,8 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         const ids = new Set<string>()
         for (const item of pending) ids.add(item.report.request_id)
         for (const item of deferredQueued) ids.add(item.request_id)
-        for (const item of session.ref.pendingSteers) ids.add(item.request_id)
+        const steers = session.ref.pendingSteers.splice(0)
+        for (const item of steers) ids.add(item.request_id)
         for (const requestId of ids) {
           await failTurnCleanly({
             code: 'crash_loop',
@@ -5210,6 +5211,10 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
             await notifyChildParent(session.ref, requestId, { detail: message, status: 'failed' })
           }
         }
+        await ackSteers(
+          session.ref,
+          steers.map((steer) => steer.id),
+        )
         await delivery.flush()
         await stub.setAlarm({ delay_ms: null, epoch: session.epoch }).catch(() => undefined)
         await evict(key, session)

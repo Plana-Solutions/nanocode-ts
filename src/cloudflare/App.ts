@@ -865,6 +865,12 @@ export function compose<E extends Env>(
       this.leaseActiveAt = null
       this.leaseRequestId = null
       if (this.deleted) return
+      if (this.hasRows('pending_steers', ownerScope)) {
+        this.metadata.set('recovery_handoff', '1')
+        if (typeof this.alarmAt !== 'number')
+          await this.writeAlarm(Date.now() + effectiveRecoveryDelayMs)
+        return
+      }
       this.alarmAt = null
       await this.ctx.storage.deleteAlarm()
     }
@@ -881,8 +887,9 @@ export function compose<E extends Env>(
       const ids = new Set<string>()
       const activeId =
         this.metadata.get('active_request_id') ?? this.leaseRequestId ?? this.lastActiveRequestId
-      if (activeId) ids.add(activeId)
+      if (activeId && this.readTurnReport(ownerScope, activeId) === undefined) ids.add(activeId)
       for (const pending of this.pendingTurns(ownerScope)) ids.add(pending.request_id)
+      for (const steer of this.pendingSteers(ownerScope)) ids.add(steer.request_id)
       const childRaw = this.metadata.get('child')
       const childTurnRaw = this.metadata.get('child_turn')
       let childInfo: { parent?: string; spec?: { session_id?: string } } | undefined
@@ -922,6 +929,8 @@ export function compose<E extends Env>(
         }
         if (this.tables.has('pending_turns'))
           this.ctx.storage.sql.exec('DELETE FROM pending_turns WHERE scope = ?', ownerScope)
+        if (this.tables.has('pending_steers'))
+          this.ctx.storage.sql.exec('DELETE FROM pending_steers WHERE scope = ?', ownerScope)
         this.metadata.delete('recovery_failures')
         this.metadata.delete('recovery_handoff')
         this.metadata.delete('active_request_id')
@@ -1227,6 +1236,7 @@ export function compose<E extends Env>(
       this.counts.rpcs++
       const epoch = Lease.current(this.metadata)
       if (epoch <= 0) return { accepted: false, running: false }
+      if (this.alarmAt === undefined) this.alarmAt = await this.ctx.storage.getAlarm()
       const id = this.ctx.storage.transactionSync(() => {
         this.ensureTable('pending_steers')
         this.ctx.storage.sql.exec(
@@ -1241,6 +1251,13 @@ export function compose<E extends Env>(
           .one()
         return Number(row.id)
       })
+      if (!this.recovering && !this.isLeaseActive()) {
+        const target = Date.now() + effectiveRecoveryDelayMs
+        if (this.alarmAt === null || this.alarmAt > target) {
+          this.metadata.set('recovery_handoff', '1')
+          await this.writeAlarm(target)
+        }
+      }
       return { accepted: true, id, running: true }
     }
 
@@ -2646,10 +2663,14 @@ export function compose<E extends Env>(
       )
     }
 
-    private hasRows(table: string): boolean {
+    private hasRows(table: string, scope?: string): boolean {
       if (!this.tables.has(table)) return false
-      const found = this.ctx.storage.sql.exec(`SELECT 1 FROM ${table} LIMIT 1`).raw().next()
-      return !found.done
+      const sql = this.ctx.storage.sql
+      const rows =
+        scope === undefined
+          ? sql.exec(`SELECT 1 FROM ${table} LIMIT 1`)
+          : sql.exec(`SELECT 1 FROM ${table} WHERE scope = ? LIMIT 1`, scope)
+      return !rows.raw().next().done
     }
 
     private indexHand(
