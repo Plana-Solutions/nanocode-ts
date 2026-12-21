@@ -828,13 +828,23 @@ export function invalidTurn(
     return json({ error: 'subagents are disabled for this app' }, 400)
   if (input.payer !== undefined && !options.offered.includes(input.payer as Contracts.Payer))
     return json({ error: `payer must be one of ${options.offered.join(', ')}` }, 400)
-  if (
-    input.images !== undefined &&
-    (!Array.isArray(input.images) ||
-      input.images.length > 8 ||
-      input.images.some((path) => typeof path !== 'string'))
-  )
-    return json({ error: 'images must be at most 8 workspace paths' }, 400)
+  for (const key of ['images', 'files'] as const) {
+    const paths = input[key]
+    if (
+      paths !== undefined &&
+      (!Array.isArray(paths) || paths.length > 8 || paths.some((path) => typeof path !== 'string'))
+    )
+      return json({ error: key + ' must be at most 8 workspace paths' }, 400)
+  }
+  const files = (input.files as readonly string[] | undefined)?.length ?? 0
+  const images = (input.images as readonly string[] | undefined)?.length ?? 0
+  if (files > 0 && images + files > Files.maxPromptAttachments)
+    return json(
+      {
+        error: `images and files take at most ${Files.maxPromptAttachments} workspace paths together`,
+      },
+      400,
+    )
   return undefined
 }
 
@@ -1686,6 +1696,27 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         : {}),
       scope,
     })
+  }
+
+  async function promptMedia(
+    input: Record<string, unknown>,
+    descriptor: App.SessionDescriptor,
+    fs: () => SqlFileSystem.SqlFileSystem,
+  ): Promise<{ images?: string[]; files?: Contracts.PromptFile[] }> {
+    const imagesRequested = Array.isArray(input.images) && input.images.length > 0
+    const filesRequested = Array.isArray(input.files) && input.files.length > 0
+    if (
+      app.workspace === false ||
+      (!imagesRequested && !filesRequested) ||
+      (descriptor.provider === 'codex' && workersAiModel(descriptor.model))
+    )
+      return {}
+    const { images, files } = await Files.promptMedia(
+      fs(),
+      { images: input.images, files: input.files },
+      { root: app.workspace?.cwd ?? '/workspace' },
+    )
+    return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) }
   }
 
   async function buildShell(
@@ -2977,23 +3008,12 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         await runtime.setThinking(parsed.thinking as Contracts.Thinking)
         ref.descriptor.thinking = parsed.thinking as Contracts.Thinking
       }
-      const images =
-        app.workspace === false ||
-        !Array.isArray(parsed.images) ||
-        parsed.images.length === 0 ||
-        !parsed.images.every((path): path is string => typeof path === 'string') ||
-        (ref.descriptor.provider === 'codex' && workersAiModel(ref.descriptor.model))
-          ? []
-          : await Files.promptImages(
-              workspaceFs(remoteSql, scope, ref.descriptor, ref.env),
-              parsed.images,
-              {
-                root: app.workspace?.cwd ?? '/workspace',
-              },
-            )
+      const media = await promptMedia(parsed, ref.descriptor, () =>
+        workspaceFs(remoteSql, scope, ref.descriptor, ref.env),
+      )
       await runtime.submit(scope, {
         ...(parsed.hand === undefined ? {} : { hand: parsed.hand as string }),
-        ...(images.length ? { images } : {}),
+        ...media,
         ...(Number.isSafeInteger(parsed.instruction_revision)
           ? { instruction_revision: parsed.instruction_revision as number }
           : {}),
@@ -4190,20 +4210,12 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
             }
           }
         }
-        const images =
-          app.workspace === false ||
-          !Array.isArray(input.images) ||
-          input.images.length === 0 ||
-          (descriptor.provider === 'codex' && workersAiModel(descriptor.model))
-            ? []
-            : await Files.promptImages(
-                workspaceFs(session.remoteSql, scope, descriptor, env),
-                input.images,
-                { root: app.workspace?.cwd ?? '/workspace' },
-              )
+        const media = await promptMedia(input, descriptor, () =>
+          workspaceFs(session.remoteSql, scope, descriptor, env),
+        )
         const submitted = await session.runtime.submit(scope, {
           ...(input.hand === undefined ? {} : { hand: input.hand as string }),
-          ...(images.length ? { images } : {}),
+          ...media,
           ...(Number.isSafeInteger(input.instruction_revision)
             ? { instruction_revision: input.instruction_revision as number }
             : {}),
@@ -4401,21 +4413,13 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
                 },
               }
 
-            const images =
-              app.workspace === false ||
-              !Array.isArray(input.images) ||
-              input.images.length === 0 ||
-              (descriptor.provider === 'codex' && workersAiModel(descriptor.model))
-                ? []
-                : await Files.promptImages(
-                    workspaceFs(session.remoteSql, scope, descriptor, env),
-                    input.images,
-                    { root: app.workspace?.cwd ?? '/workspace' },
-                  )
+            const media = await promptMedia(input, descriptor, () =>
+              workspaceFs(session.remoteSql, scope, descriptor, env),
+            )
 
             const submitted = await session.runtime.submit(scope, {
               ...(input.hand === undefined ? {} : { hand: input.hand as string }),
-              ...(images.length ? { images } : {}),
+              ...media,
               ...(Number.isSafeInteger(input.instruction_revision)
                 ? { instruction_revision: input.instruction_revision as number }
                 : {}),
@@ -4638,21 +4642,13 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
                   ),
                 }
 
-              const images =
-                app.workspace === false ||
-                !Array.isArray(input.images) ||
-                input.images.length === 0 ||
-                (descriptor.provider === 'codex' && workersAiModel(descriptor.model))
-                  ? []
-                  : await Files.promptImages(
-                      workspaceFs(session.remoteSql, scope, descriptor, env),
-                      input.images,
-                      { root: app.workspace?.cwd ?? '/workspace' },
-                    )
+              const media = await promptMedia(input, descriptor, () =>
+                workspaceFs(session.remoteSql, scope, descriptor, env),
+              )
 
               const submitted = await session.runtime.submit(scope, {
                 ...(input.hand === undefined ? {} : { hand: input.hand as string }),
-                ...(images.length ? { images } : {}),
+                ...media,
                 ...(Number.isSafeInteger(input.instruction_revision)
                   ? { instruction_revision: input.instruction_revision as number }
                   : {}),

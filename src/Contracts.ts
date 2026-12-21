@@ -352,6 +352,8 @@ export type TurnView = {
   metadata: unknown
 }
 
+export type PromptFile = { file_data: string; filename?: string }
+
 export type Submitted =
   | { submitted: 'accepted' | 'existing' | 'conflict'; turn: TurnView }
   | { submitted: 'too_large'; bytes: number; limit: number }
