@@ -986,7 +986,7 @@ describe('cloudflare session deletion, crash-loop bounds, and deadlock preventio
         {
           created_at: Date.now(),
           event: {
-            event: { payload: { usage: { output_tokens: 42 } }, type: 'model.call.completed' },
+            event: { payload: { content: 'ok', status: 'success' }, type: 'tool.result' },
             source: 'agent',
           },
           request_id: 'req-p1',
@@ -1001,7 +1001,7 @@ describe('cloudflare session deletion, crash-loop bounds, and deadlock preventio
     assert.equal(
       afterProgressReset.crash_loop,
       undefined,
-      'real model output progress must reset consecutive crash_recoveries counter',
+      'a completed tool result must reset consecutive crash_recoveries counter',
     )
 
     for (const entry of doMap.values()) entry.state.close()
@@ -1053,7 +1053,7 @@ describe('cloudflare session deletion, crash-loop bounds, and deadlock preventio
     ]
     const outcomes: string[] = []
     let seq = 0
-    for (let attempt = 0; attempt <= maxCrashRecoveries * 6; attempt++) {
+    for (let attempt = 0; attempt < 12; attempt++) {
       await stub.alarm()
       const lease = await stub.begin({ scope: 'owner' })
       outcomes.push(lease.crash_loop ? 'crash_loop' : lease.kind)
