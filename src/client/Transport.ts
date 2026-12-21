@@ -8,7 +8,8 @@ export type Attachment = InternalFiles.Attachment
 
 export type Files = {
   blob?(url: string, signal?: AbortSignal): Promise<Blob>
-  maxBytes?: number | ((type: string) => number)
+  maxBytes?: number
+  maxBytesFor?(type: string): number
   maxFiles?: number
   read(path: string, signal?: AbortSignal): Promise<Blob>
   scope?(): string | undefined

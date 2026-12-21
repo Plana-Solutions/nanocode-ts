@@ -370,7 +370,8 @@ export function create(options: create.Options): create.ReturnType {
         if (!response.ok) throw new Error(await failure(response))
         return new Blob([await response.arrayBuffer()], { type: match[1] })
       },
-      maxBytes: Files.maxBytes,
+      maxBytes: Files.maxPdfBytes,
+      maxBytesFor: Files.maxBytes,
       scope: () => state.id,
       async upload(file, name, signal, progress) {
         if (!state.id) {
