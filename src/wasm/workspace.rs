@@ -2,7 +2,7 @@ use std::path::Path;
 
 use nanocode::process::{
     ExecCommand, ExecCommandResult, FileHost, ForegroundCommand, ForegroundExecutor,
-    ForegroundOutput, ProcessFuture, ShellExecutor, WriteStdin, effective_token_limit,
+    ForegroundOutput, PdfPages, ProcessFuture, ShellExecutor, WriteStdin, effective_token_limit,
     redact_and_limit,
 };
 use serde::Deserialize;
@@ -13,6 +13,13 @@ use super::bridge::{call, call_bytes_with, call_with_body, monotonic_ms};
 pub struct HostFiles;
 
 pub struct HostShell;
+
+#[derive(Deserialize)]
+struct RenderedPdf {
+    page_count: u32,
+    size: u64,
+    images: Vec<String>,
+}
 
 #[derive(Deserialize)]
 struct Ran {
@@ -114,6 +121,32 @@ impl FileHost for HostFiles {
             .await
             .map(drop)
             .map_err(failure)
+        })
+    }
+
+    fn read_pdf<'a>(
+        &'a self,
+        path: &'a Path,
+        range: Option<(u32, u32)>,
+    ) -> ProcessFuture<'a, Result<Option<PdfPages>, String>> {
+        Box::pin(async move {
+            let mut request = json!({"op": "pdf_read", "path": text(path)?});
+            if let Some((first, last)) = range {
+                request["first"] = first.into();
+                request["last"] = last.into();
+            }
+            match call(request).await.map_err(failure)? {
+                Value::Null => Ok(None),
+                reply => {
+                    let pdf: RenderedPdf = serde_json::from_value(reply)
+                        .map_err(|error| format!("pdf_read reply: {error}"))?;
+                    Ok(Some(PdfPages {
+                        page_count: pdf.page_count,
+                        size: pdf.size,
+                        images: pdf.images,
+                    }))
+                }
+            }
         })
     }
 

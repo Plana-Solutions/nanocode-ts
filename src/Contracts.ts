@@ -510,11 +510,16 @@ export type ShellRun = { command: string; cwd: string; timeout_ms: number | null
 
 export type ShellOutput = { stdout: string; stderr: string; exit_code: number; truncated: boolean }
 
+export type PdfRange = { first: number; last: number }
+
+export type PdfPages = { pageCount: number; size: number; images: string[] }
+
 export type WorkspaceHost = {
   instructions?: string
   read(path: string): Promise<string | null>
   write(path: string, contents: string): Promise<void>
   readBytes?(path: string): Promise<Uint8Array>
+  readPdf?(path: string, range?: PdfRange): Promise<PdfPages | null>
   writeBytes?(path: string, data: Uint8Array, append: boolean): Promise<void>
   remove(path: string): Promise<void>
   run(request: ShellRun, signal: AbortSignal): Promise<ShellOutput>

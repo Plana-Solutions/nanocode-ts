@@ -789,6 +789,10 @@ function deferred(slot: Spare['slot']): Contracts.WorkspaceHost {
     read: (path) => target().read(path),
     write: (path, contents) => target().write(path, contents),
     readBytes: (path) => AgentRuntime.readBytes(target(), path),
+    readPdf: (path, range) => {
+      const workspace = target()
+      return workspace.readPdf ? workspace.readPdf(path, range) : Promise.resolve(null)
+    },
     writeBytes: (path, data, append) => AgentRuntime.writeBytes(target(), path, data, append),
     remove: (path) => target().remove(path),
     run: (request, signal) => target().run(request, signal),

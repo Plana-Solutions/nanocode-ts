@@ -222,6 +222,16 @@ export function create<E extends Env = Env>(options: create.Options<E>): create.
       })
     }
 
+    readPdf(
+      call: Call,
+      path: string,
+      range?: Contracts.PdfRange,
+    ): Promise<Contracts.PdfPages | null> {
+      return withHost(this.env, call, (host) =>
+        host.readPdf ? host.readPdf(path, range) : Promise.resolve(null),
+      )
+    }
+
     remove(call: Call, path: string): Promise<void> {
       return withHost(this.env, call, (host) => host.remove(path))
     }

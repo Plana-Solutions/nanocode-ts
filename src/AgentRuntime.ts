@@ -2790,6 +2790,15 @@ async function create(
         }
         case 'cell_read':
           return await readBytes(internal.workspace(), cellPath(request.cwd, request.path))
+        case 'pdf_read': {
+          const workspace = internal.workspace()
+          if (!workspace.readPdf) return null
+          const pdf = await workspace.readPdf(
+            request.path,
+            request.first === undefined ? undefined : { first: request.first, last: request.last },
+          )
+          return pdf && { page_count: pdf.pageCount, size: pdf.size, images: pdf.images }
+        }
         case 'cell_write': {
           const workspace = internal.workspace()
           const target = cellPath(request.cwd, request.path)
