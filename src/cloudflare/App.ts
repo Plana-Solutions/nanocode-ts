@@ -1702,7 +1702,6 @@ export function compose<E extends Env>(
         return {
           ...meta,
           active_running: true,
-          ...(this.cancelled.has(request.request_id) ? { active_cancelled: true } : {}),
         }
       }
       if (request.skip_read_ahead || !meta.has_gates || meta.session_id === undefined) return meta

@@ -47,7 +47,6 @@ import {
 } from './SessionOptions.ts'
 
 export type ReadMeta = {
-  active_cancelled?: boolean | undefined
   active_running?: boolean | undefined
   attached_hands: Lease.AttachedHand[]
   deleted?: true | undefined
@@ -253,6 +252,7 @@ type ActiveDrive = {
   onCancel: (id: string) => void
   onEvict: () => void
   release: () => void
+  report?: Contracts.TurnReport
   requestId: string
   runtime: AgentRuntime.AgentRuntime
   steer: (steer: Lease.PendingSteer) => Promise<void>
@@ -1576,6 +1576,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
   }
 
   async function persistTurnReport(persistOptions: {
+    active?: ActiveDrive
     clearAlarm?: boolean | undefined
     clearCancelled?: boolean | undefined
     env: E
@@ -1646,6 +1647,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         })
         .catch(() => undefined)
     }
+    if (persistOptions.active) persistOptions.active.report = full
     await notifyTurnComplete(ref, env, scope, sessionId, requestId, full)
   }
 
@@ -2773,6 +2775,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         if (ref.cancelled.has(activeId)) {
           await runtime.cancel(scope, activeId, {}).catch(() => undefined)
           await persistTurnReport({
+            active: driveEntry,
             env: ref.env,
             epoch: ref.epoch,
             ref,
@@ -2864,6 +2867,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         if (driven.finished) {
           const wasCancelled = ref.cancelled.delete(activeId)
           await persistTurnReport({
+            active: driveEntry,
             clearAlarm: Boolean(
               ref.clearAlarmOnFinish && pending.length <= 1 && ref.pendingSteers.length === 0,
             ),
@@ -5448,10 +5452,8 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     let active = driving.get(key)
     if (active) {
       if (active.requestId === requestId && isDriveFreshForRead(active)) {
-        return json({
-          request_id: requestId,
-          status: active.cancelRequested.has(requestId) ? 'cancelled' : 'running',
-        })
+        if (active.report?.request_id === requestId) return json(active.report)
+        return json({ request_id: requestId, status: 'running' })
       }
       if (active.requestId !== requestId && isDriveStale(active)) {
         await reclaimZombieDrive(key, active)
@@ -5493,10 +5495,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       active = undefined
     }
     if (meta.active_running) {
-      return json({
-        request_id: requestId,
-        status: meta.active_cancelled ? 'cancelled' : 'running',
-      })
+      return json({ request_id: requestId, status: 'running' })
     }
     const queuedTurn = meta.pending_turns.find((entry) => entry.request_id === requestId)
     if (queuedTurn) {
