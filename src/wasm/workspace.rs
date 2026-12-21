@@ -15,10 +15,16 @@ pub struct HostFiles;
 pub struct HostShell;
 
 #[derive(Deserialize)]
-struct RenderedPdf {
-    page_count: u32,
-    size: u64,
-    images: Vec<String>,
+#[serde(untagged, deny_unknown_fields)]
+enum RenderedPdf {
+    Document {
+        page_count: u32,
+        document: String,
+    },
+    Images {
+        page_count: u32,
+        images: Vec<String>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -140,10 +146,17 @@ impl FileHost for HostFiles {
                 reply => {
                     let pdf: RenderedPdf = serde_json::from_value(reply)
                         .map_err(|error| format!("pdf_read reply: {error}"))?;
-                    Ok(Some(PdfPages {
-                        page_count: pdf.page_count,
-                        size: pdf.size,
-                        images: pdf.images,
+                    Ok(Some(match pdf {
+                        RenderedPdf::Document {
+                            page_count,
+                            document,
+                        } => PdfPages::Document {
+                            page_count,
+                            data: document,
+                        },
+                        RenderedPdf::Images { page_count, images } => {
+                            PdfPages::Images { page_count, images }
+                        }
                     }))
                 }
             }

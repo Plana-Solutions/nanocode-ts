@@ -2797,7 +2797,10 @@ async function create(
             request.path,
             request.first === undefined ? undefined : { first: request.first, last: request.last },
           )
-          return pdf && { page_count: pdf.pageCount, size: pdf.size, images: pdf.images }
+          if (!pdf) return null
+          return 'document' in pdf
+            ? { page_count: pdf.pageCount, document: pdf.document }
+            : { page_count: pdf.pageCount, images: pdf.images }
         }
         case 'cell_write': {
           const workspace = internal.workspace()

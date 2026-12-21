@@ -512,7 +512,7 @@ export type ShellOutput = { stdout: string; stderr: string; exit_code: number; t
 
 export type PdfRange = { first: number; last: number }
 
-export type PdfPages = { pageCount: number; size: number; images: string[] }
+export type PdfPages = { pageCount: number } & ({ document: string } | { images: string[] })
 
 export type WorkspaceHost = {
   instructions?: string
