@@ -26,11 +26,7 @@ export type Service = {
   invalidate(call: Pick<Call, 'object' | 'scope'>): Promise<void>
   read(call: Call, path: string): Promise<string | null>
   readBytes(call: Call, path: string): Promise<Uint8Array>
-  readPdf?(
-    call: Call,
-    path: string,
-    range?: Contracts.PdfRange,
-  ): Promise<Contracts.PdfPages | null>
+  readPdf?(call: Call, path: string, range?: Contracts.PdfRange): Promise<Contracts.PdfPages | null>
   remove(call: Call, path: string): Promise<void>
   run(call: Call, request: ShellRun): Promise<ShellRunResult>
   wasm(call: Call, request: WasmRun): Promise<WasmRunResult>
