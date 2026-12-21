@@ -5899,9 +5899,9 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     }
     if (request.method !== 'POST' || rest) return json({ error: 'method not allowed' }, 405)
     if (descriptor.read_only) return json({ error: 'session access is read-only' }, 403)
-    if (Number(request.headers.get('content-length') ?? 0) > Files.maxUploadBytes) {
+    if (Number(request.headers.get('content-length') ?? 0) > Files.maxPdfBytes) {
       await request.body?.cancel().catch(() => undefined)
-      return json({ error: 'attachments are at most ' + Files.maxUploadBytes + ' bytes' }, 413)
+      return json({ error: 'attachments are at most ' + Files.maxPdfBytes + ' bytes' }, 413)
     }
     const key = warmKey(params.account, params.name, scope)
     const held = warm.get(key)
