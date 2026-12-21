@@ -7,6 +7,8 @@ export const uploads = '/workspace/uploads'
 
 export const maxUploadBytes = 5 * 1024 * 1024
 
+export const maxPdfBytes = 20 * 1024 * 1024
+
 export const maxResponseBytes = 8 * 1024 * 1024
 
 export const maxUploads = 64
@@ -21,6 +23,10 @@ export const promptImageTypes: ReadonlySet<string> = new Set([
 ])
 
 export const promptFileTypes: ReadonlySet<string> = new Set(['application/pdf'])
+
+export function maxBytes(type: string): number {
+  return promptFileTypes.has(type) ? maxPdfBytes : maxUploadBytes
+}
 
 export type Attachment = { name: string; path: string; type: string; size: number }
 
@@ -116,14 +122,14 @@ export async function response(
   const stat = await fs.stat(path).catch(() => null)
   if (!stat) return problem('no such file', 404)
   if (stat.kind !== 'file') return problem('not a file', 400)
-  const limit = options.maxBytes ?? maxResponseBytes
-  if (stat.size > limit)
-    return problem(
-      'the file has ' + stat.size + ' bytes; files up to ' + limit + ' bytes are served',
-      413,
-    )
+  const tooLarge = (limit: number) =>
+    problem('the file has ' + stat.size + ' bytes; files up to ' + limit + ' bytes are served', 413)
+  const ceiling = options.maxBytes ?? maxPdfBytes
+  if (stat.size > ceiling) return tooLarge(ceiling)
   const bytes = await fs.read(path)
   const type = sniff(bytes)
+  const limit = options.maxBytes ?? (promptFileTypes.has(type) ? maxPdfBytes : maxResponseBytes)
+  if (stat.size > limit) return tooLarge(limit)
   const inline = type.startsWith('image/') || type.startsWith('text/') || type === 'application/pdf'
   const name = path.slice(path.lastIndexOf('/') + 1)
   return new Response(bytes.slice().buffer as ArrayBuffer, {
@@ -176,7 +182,8 @@ export async function upload(
   bytes: Uint8Array,
   options: UploadOptions = {},
 ): Promise<Attachment | Response> {
-  const limit = options.maxBytes ?? maxUploadBytes
+  const type = sniff(bytes).split(';')[0]!
+  const limit = options.maxBytes ?? maxBytes(type)
   if (bytes.length > limit) return problem('attachments are at most ' + limit + ' bytes', 413)
   const dir = options.dir ?? uploads
   const existing = (await fs.stat(dir).catch(() => null))
@@ -194,7 +201,7 @@ export async function upload(
   if (!replacing) for (let n = 2; taken.has(chosen); n++) chosen = stem + '-' + n + extension
   const path = dir + '/' + chosen
   await write(fs, path, bytes)
-  return { name: chosen, path, type: sniff(bytes).split(';')[0]!, size: bytes.length }
+  return { name: chosen, path, type, size: bytes.length }
 }
 
 function base64(bytes: Uint8Array): string {
@@ -221,9 +228,10 @@ export async function promptMedia(
     if (typeof raw !== 'string') continue
     const path = resolve(raw, options.root)
     const stat = path ? await fs.stat(path).catch(() => null) : null
-    if (!path || stat?.kind !== 'file' || stat.size > (options.maxBytes ?? maxUploadBytes)) continue
+    if (!path || stat?.kind !== 'file' || stat.size > (options.maxBytes ?? maxPdfBytes)) continue
     const bytes = await fs.read(path)
     const type = sniff(bytes)
+    if (stat.size > (options.maxBytes ?? maxBytes(type))) continue
     if (promptImageTypes.has(type)) {
       if (media.images.length + media.files.length < (options.max ?? maxPromptAttachments))
         media.images.push(dataUrl(bytes, type))

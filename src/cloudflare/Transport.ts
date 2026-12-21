@@ -5,6 +5,7 @@ import * as ServerEvents from '../client/ServerEvents.ts'
 import type * as Transcript from '../client/Transcript.ts'
 import * as ClientTransport from '../client/Transport.ts'
 import type * as Contracts from '../Contracts.ts'
+import * as Files from '../internal/Files.ts'
 
 export type Session = {
   cursor?: number
@@ -315,7 +316,7 @@ export function create(options: create.Options): create.ReturnType {
       .filter((item) => item.type.startsWith('image/'))
       .map((item) => item.path)
     const files = attachments
-      .filter((item) => item.type === 'application/pdf')
+      .filter((item) => Files.promptFileTypes.has(item.type))
       .map((item) => item.path)
     return { ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) }
   }
@@ -369,7 +370,7 @@ export function create(options: create.Options): create.ReturnType {
         if (!response.ok) throw new Error(await failure(response))
         return new Blob([await response.arrayBuffer()], { type: match[1] })
       },
-      maxBytes: 5 * 1024 * 1024,
+      maxBytes: Files.maxBytes,
       scope: () => state.id,
       async upload(file, name, signal, progress) {
         if (!state.id) {
