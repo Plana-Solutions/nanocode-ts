@@ -1053,7 +1053,7 @@ describe('cloudflare session deletion, crash-loop bounds, and deadlock preventio
     ]
     const outcomes: string[] = []
     let seq = 0
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < maxCrashRecoveries; attempt++) {
       await stub.alarm()
       const lease = await stub.begin({ scope: 'owner' })
       outcomes.push(lease.crash_loop ? 'crash_loop' : lease.kind)
