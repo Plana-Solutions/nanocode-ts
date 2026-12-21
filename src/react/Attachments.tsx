@@ -33,7 +33,7 @@ export type AttachmentFailure = 'too-many' | 'too-large' | 'unsupported' | 'uplo
 export type Attachments = {
   enabled: boolean
   max: number
-  maxBytes: Transport.Files['maxBytes']
+  maxBytes: number | undefined
   accept: readonly string[]
   items: readonly PendingAttachment[]
   ready: Transport.Attachment[]
@@ -136,8 +136,7 @@ export function useAttachments(
           ])
           continue
         }
-        const limit =
-          typeof files.maxBytes === 'function' ? files.maxBytes(file.type) : files.maxBytes
+        const limit = files.maxBytesFor?.(file.type) ?? files.maxBytes
         if (limit !== undefined && file.size > limit) {
           setItems((current) => [
             ...current,
