@@ -5426,6 +5426,14 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       after = page.next_cursor
     }
     if (message === undefined) return report
+
+    const original = (report.ok as { usage?: Record<string, unknown> } | undefined)?.usage
+    const cost: Record<string, unknown> = {}
+    if (original && Object.entries(usage).every(([key, count]) => original[key] === count)) {
+      if ('cost_status' in original) cost.cost_status = original.cost_status
+      if ('estimated_cost' in original) cost.estimated_cost = original.estimated_cost
+    }
+
     return {
       ok: {
         session_id: sessionId,
@@ -5433,7 +5441,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         // id and output), so the model the turn was submitted with stands in.
         model: model ?? submittedModel,
         message,
-        usage,
+        usage: { ...usage, ...cost },
       },
       request_id: report.request_id,
       status: report.status,
@@ -5466,6 +5474,13 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       held.ref.stub = stub
       const found = await withWarmRead(key, held.runtime, async () => {
         const turn = await held.runtime.turn(scope, requestId).catch(() => null)
+        if (turn?.report.status === 'completed' && !turn.report.ok) {
+          const meta = Lease.alive(
+            await stub.readOpen({ request_id: requestId, scope, skip_read_ahead: true }),
+          )
+          if (meta.turn_report !== undefined)
+            return JSON.parse(meta.turn_report) as Contracts.TurnReport
+        }
         return (
           turn &&
           reported(
