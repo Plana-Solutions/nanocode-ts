@@ -1657,7 +1657,6 @@ export function compose<E extends Env>(
      * request id still queued in pending_turns.
      */
     async readOpen(request: {
-      events?: { after: number; limit: number; max_bytes: number } | undefined
       request_id?: string | undefined
       scope: string
       skip_read_ahead?: boolean | undefined
@@ -1687,19 +1686,6 @@ export function compose<E extends Env>(
           ...meta,
           active_running: true,
           ...(this.cancelled.has(request.request_id) ? { active_cancelled: true } : {}),
-        }
-      }
-      if (request.events !== undefined && request.scope === ownerScope) {
-        const recent = this.eventHub.recentPage(
-          request.events.after,
-          request.events.limit,
-          request.events.max_bytes,
-        )
-        if (recent !== undefined) {
-          return {
-            ...meta,
-            recent_events: recent,
-          }
         }
       }
       if (request.skip_read_ahead || !meta.has_gates || meta.session_id === undefined) return meta

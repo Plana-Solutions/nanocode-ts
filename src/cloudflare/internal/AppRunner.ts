@@ -56,7 +56,6 @@ export type ReadMeta = {
   lease_fresh?: boolean | undefined
   metadata: Record<string, string>
   pending_turns: Lease.PendingTurn[]
-  recent_events?: Contracts.LogPage | undefined
   /** The gate log reads of a read-only open, run by readOpen in the same object call. */
   read_ahead?: Lease.ReadAhead[] | undefined
   recorded: boolean
@@ -140,7 +139,6 @@ export type AgentSessionStub = RemoteSql.Stub & {
   }): Promise<Lease.Deleted | Lease.Stale | { kind: 'recorded' }>
   readMeta(request: { scope: string }): Promise<ReadMeta | Lease.Deleted>
   readOpen(request: {
-    events?: { after: number; limit: number; max_bytes: number } | undefined
     request_id?: string | undefined
     scope: string
     skip_read_ahead?: boolean | undefined
@@ -5664,18 +5662,11 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       if (warmPage) {
         page = warmPage
       } else {
-        const meta = Lease.alive(
-          await stub.readOpen({ events: { after, limit, max_bytes: maxBytes }, scope }),
-        )
+        const meta = Lease.alive(await stub.readOpen({ scope }))
         runConfig = meta.metadata.run_config
         codexCalls = meta.metadata.codex_calls
         hasSubagentEvents = meta.has_subagent_events ?? false
-        if (
-          meta.recent_events !== undefined &&
-          !(after > 0 && codexCalls && hasZeroUsageModelCall(meta.recent_events.events))
-        ) {
-          page = meta.recent_events
-        } else if (!meta.has_gates) {
+        if (!meta.has_gates) {
           page = { events: [], has_more: false, next_cursor: after }
         } else {
           const runtime = await openReadOnlyRuntime(meta, env, params)
