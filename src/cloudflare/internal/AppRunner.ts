@@ -3321,37 +3321,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       }
       declare()
       if (!ref.watched) {
-        if (
-          ref.hadRecovery &&
-          events.some((entry) => {
-            let o: unknown = entry.event
-            if (typeof o === 'string') {
-              try {
-                o = JSON.parse(o)
-              } catch {
-                return false
-              }
-            }
-            const ev =
-              o &&
-              typeof o === 'object' &&
-              (o as { source?: unknown }).source === 'agent' &&
-              (o as { event?: unknown }).event
-                ? (o as { event: Record<string, unknown> }).event
-                : (o as Record<string, unknown> | null)
-            const t = ev?.type
-            return (
-              t === 'tool.result' ||
-              t === 'turn.completed' ||
-              t === 'assistant.message' ||
-              (t === 'model.call.completed' &&
-                Number(
-                  (ev?.payload as { usage?: { output_tokens?: unknown } } | undefined)?.usage
-                    ?.output_tokens ?? 0,
-                ) > 0)
-            )
-          })
-        ) {
+        if (ref.hadRecovery && Lease.progressed(events)) {
           ref.hadRecovery = false
           enqueuePublished(() => ({ bytes, events }))
         }
@@ -5422,7 +5392,10 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     let after = 0
     const seenCodex = new Map<string, number>()
     for (;;) {
-      const page = await runtime.page(scope, after, pageSize, { request_id: report.request_id })
+      const page = await runtime.page(scope, after, pageSize, {
+        max_bytes: eventPageDefaultBytes,
+        request_id: report.request_id,
+      })
       const events = codexCalls ? enrichCodexCalls(page.events, codexCalls, seenCodex) : page.events
       for (const logged of events) {
         const inner = (logged.event as { event?: { payload?: unknown; type?: unknown } }).event

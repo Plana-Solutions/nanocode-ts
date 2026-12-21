@@ -307,40 +307,6 @@ function isFatalHandFailure(failure: string): boolean {
   return /max_frame_bytes|JSON text frames|deadline elapsed|refused|session deleted/i.test(failure)
 }
 
-function eventsShowProgress(events: readonly Contracts.LoggedEvent[]): boolean {
-  for (const entry of events) {
-    const raw = entry.event
-    let outer: Record<string, unknown> | undefined
-    if (typeof raw === 'string') {
-      try {
-        const parsed = JSON.parse(raw) as unknown
-        if (parsed && typeof parsed === 'object') outer = parsed as Record<string, unknown>
-      } catch {
-        continue
-      }
-    } else if (raw && typeof raw === 'object') {
-      outer = raw as Record<string, unknown>
-    }
-    if (!outer) continue
-    const inner =
-      outer.source === 'agent' && outer.event && typeof outer.event === 'object'
-        ? (outer.event as Record<string, unknown>)
-        : outer
-    const type = inner.type
-    if (type === 'turn.completed' || type === 'assistant.message') return true
-    if (type === 'model.call.completed') {
-      const payload = inner.payload as { usage?: { output_tokens?: unknown } } | undefined
-      if (typeof payload?.usage?.output_tokens === 'number' && payload.usage.output_tokens > 0)
-        return true
-    }
-    if (type === 'tool.result') {
-      const text = typeof raw === 'string' ? raw : JSON.stringify(raw)
-      if (!text.includes('interrupted by a host crash')) return true
-    }
-  }
-  return false
-}
-
 function runtimeOf(catalog: string | undefined): string | undefined {
   if (!catalog) return undefined
   try {
@@ -1247,7 +1213,7 @@ export function compose<E extends Env>(
       const epoch = Lease.current(this.metadata)
       if (epoch !== request.epoch) return { epoch, kind: 'stale' }
       if (request.published?.length) {
-        if (eventsShowProgress(request.published)) this.metadata.delete('recovery_failures')
+        if (Lease.progressed(request.published)) this.metadata.delete('recovery_failures')
         this.published(request.scope, request.published, request.published_bytes ?? [])
       }
       if (request.live?.length) this.lived(request.scope, request.live)
