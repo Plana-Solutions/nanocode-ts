@@ -5392,7 +5392,10 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     let after = 0
     const seenCodex = new Map<string, number>()
     for (;;) {
-      const page = await runtime.page(scope, after, pageSize, { request_id: report.request_id })
+      const page = await runtime.page(scope, after, pageSize, {
+        max_bytes: eventPageDefaultBytes,
+        request_id: report.request_id,
+      })
       const events = codexCalls ? enrichCodexCalls(page.events, codexCalls, seenCodex) : page.events
       for (const logged of events) {
         const inner = (logged.event as { event?: { payload?: unknown; type?: unknown } }).event
