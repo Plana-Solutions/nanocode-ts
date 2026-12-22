@@ -29,7 +29,6 @@ import {
   recoveryDelayMs,
   remoteMaxFrameBytes,
   remoteTimeoutMs,
-  waitUntilHardCapMs,
   waitUntilSliceMs,
 } from './internal/SessionOptions.ts'
 import type * as Plans from './Plans.ts'
@@ -487,13 +486,7 @@ export function compose<E extends Env>(
   const effectiveRecoveryDelayMs = options.recoveryDelayMs ?? recoveryDelayMs
   const effectiveRemoteTimeoutMs = options.remoteTimeoutMs ?? remoteTimeoutMs
   const recoverSliceMs = options.recoverSliceMs ?? options.backgroundSliceMs ?? waitUntilSliceMs
-  const recoverHardCapMs =
-    options.recoverHardCapMs ??
-    (options.recoverSliceMs !== undefined
-      ? Math.max(recoverSliceMs + 50, Math.min(recoverSliceMs + 60_000, recoverSliceMs * 2))
-      : options.backgroundSliceMs !== undefined
-        ? Math.max(recoverSliceMs + 50, recoverSliceMs * 4)
-        : waitUntilHardCapMs)
+  const recoverHardCapMs = options.recoverHardCapMs
   const valueLimit = options.valueLimit ?? Sql.valueLimitBytes
   const runner = makeRunner({
     session: async (env, target) =>
@@ -3547,10 +3540,10 @@ export function compose<E extends Env>(
           if (workDone || sliceAbort.signal.aborted) return
           sliceAbort.abort(new Error(reason))
         }
-        const workerHardCap = setTimeout(
-          () => abortSlice('recover worker hard cap'),
-          recoverHardCapMs,
-        )
+        const workerHardCap =
+          recoverHardCapMs === undefined
+            ? undefined
+            : setTimeout(() => abortSlice('recover worker hard cap'), recoverHardCapMs)
         const work = async (): Promise<'busy' | 'done' | 'failed'> => {
           let state: 'busy' | 'done' | 'failed' = 'done'
           try {
@@ -3587,26 +3580,43 @@ export function compose<E extends Env>(
               .catch(() => undefined)
           } finally {
             workDone = true
-            clearTimeout(workerHardCap)
+            if (workerHardCap !== undefined) clearTimeout(workerHardCap)
             admitted.reservation?.release()
             if (state === 'failed' || sliceAbort.signal.aborted)
               await runner.evict(claimed.call.account, claimed.call.name)
           }
           return state
         }
-        if (ctx) {
-          ctx.waitUntil(work())
-          return json({ admitted: true, dispatched: true }, 202)
-        }
-        const state = await work()
-        return json(
-          {
-            ...(state === 'busy' && !sliceAbort.signal.aborted ? { busy_active: true } : {}),
-            dispatched: true,
-            state,
+        const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            abortSlice('recover response cancelled')
           },
-          200,
-        )
+          async start(controller) {
+            controller.enqueue(new TextEncoder().encode('\n'))
+            try {
+              const state = await work()
+              if (sliceAbort.signal.aborted) {
+                controller.close()
+                return
+              }
+              controller.enqueue(
+                new TextEncoder().encode(
+                  JSON.stringify({
+                    ...(state === 'busy' ? { busy_active: true } : {}),
+                    dispatched: true,
+                    state,
+                  }),
+                ),
+              )
+              controller.close()
+            } catch (error) {
+              controller.error(error)
+            }
+          },
+        })
+        return new Response(stream, {
+          headers: { 'content-type': 'application/json; charset=utf-8' },
+        })
       }
       if (claimed.action === 'turn') {
         return runner.handleTurn(

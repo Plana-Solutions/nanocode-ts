@@ -2011,20 +2011,22 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     const lingerMs = modelSocketLingerMs
 
     let outboundFailed = false
-    const outboundConnecting = enabled
-      ? Executor.connect(egress(env), {
-          authority,
-          policy: {
-            max_frame_bytes: remoteMaxFrameBytes,
-            timeout_ms: remoteTimeoutMs,
-          },
-        }).then((connected) => {
-          void connected.closed.then(() => {
-            outboundFailed = true
+    const outboundConnecting =
+      enabled && !openOptions.readOnly
+        ? Executor.connect(egress(env), {
+            authority,
+            policy: {
+              max_frame_bytes: remoteMaxFrameBytes,
+              timeout_ms: remoteTimeoutMs,
+            },
+          }).then((connected) => {
+            void connected.closed.then(() => {
+              outboundFailed = true
+            })
+            return connected
           })
-          return connected
-        })
-      : undefined
+        : undefined
+    void outboundConnecting?.catch(() => undefined)
 
     const handExecutors = new Map<string, SessionOptions.HandExecutor>()
     ref.releaseHands = () => {
@@ -2362,6 +2364,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     })
 
     try {
+      await outboundConnecting
       await runtime.open(cfg, rtOptions)
       if (!openOptions.readOnly) ref.syncHands = () => syncHands(runtime, ref, scope)
       return runtime
@@ -4049,10 +4052,22 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       void openControl()
         .connect()
         .catch(() => undefined)
-      const runtime = await open().catch((error: unknown) => {
+      const runtime = await open().catch(async (error: unknown) => {
         ref.control?.close()
+        if (error instanceof Executor.RejectedError) {
+          if (!begun.has_gates && pending.length === 0) {
+            await stub.setAlarm({ delay_ms: null, epoch: begun.epoch })
+          } else if (acquireOptions.requestId !== undefined) {
+            await stub.armRecoveryAlarm({ delay_ms: effectiveRecoveryDelayMs, handoff: true })
+          } else {
+            await stub.setAlarm({ delay_ms: effectiveRecoveryDelayMs, epoch: begun.epoch })
+          }
+          return error
+        }
         throw error
       })
+      if (runtime instanceof Executor.RejectedError)
+        return { error: json({ error: runtime.message, status: runtime.status }, 502) }
       let sessionRef: WarmSession<E> | undefined
       const isolateId = IsolateMemory.register(
         {
@@ -4275,6 +4290,11 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           if (driving.has(key) || warm.get(key) !== session || !session.runtime.reusable) return
           const turn = await session.runtime.turn(scope, requestId).catch(() => null)
           if (!turn || !unfinishedStatuses.has(turn.report.status)) return
+          if (env.SELF) {
+            await evict(key, session)
+            await stub.armRecoveryAlarm({ delay_ms: 0, handoff: true })
+            return
+          }
           session.ref.abort = new AbortController()
           session.ref.env = env
           session.ref.stub = stub
@@ -4690,6 +4710,18 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
             }
             const submitted = prep.submitted!
             const unfinished = unfinishedStatuses.has(submitted.turn.report.status)
+            const needsAlarm =
+              env.SELF &&
+              (descriptor.provider === 'codex' ||
+                app.hands === 'always' ||
+                keepsCrossRequestIo(session))
+            const handoff = async () => {
+              await session.remoteSql.flush()
+              await delivery.flush()
+              await evict(key, session)
+              await stub.armRecoveryAlarm({ delay_ms: 0, handoff: true })
+              return json(submitted.turn.report, unfinished ? 202 : 200)
+            }
             if (unfinished) {
               const queued = Lease.alive(
                 await stub.enqueueTurn({
@@ -4711,6 +4743,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
                 if (attempt === 0) continue
                 return json({ error: 'runner lease moved; retry request' }, 409)
               }
+              if (needsAlarm) return await handoff()
               session.remoteSql.commitNext({ clear_pending_turn: requestId })
               const slice = {
                 maxDurationMs: app.backgroundSliceMs ?? waitUntilSliceMs,
@@ -4821,6 +4854,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
               handedToBackground = true
               ctx.waitUntil(background)
             } else if (deferredQueued.length > 0) {
+              if (needsAlarm) return await handoff()
               const slice = { maxDurationMs: app.backgroundSliceMs ?? 20_000, yielded: false }
               const hardCapMs =
                 app.backgroundSliceMs !== undefined
