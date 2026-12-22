@@ -54,6 +54,7 @@ export type ReadMeta = {
   has_subagent_events?: boolean | undefined
   lease_fresh?: boolean | undefined
   metadata: Record<string, string>
+  pending_steer?: boolean | undefined
   pending_turns: Lease.PendingTurn[]
   /** The gate log reads of a read-only open, run by readOpen in the same object call. */
   read_ahead?: Lease.ReadAhead[] | undefined
@@ -5505,6 +5506,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         return json(JSON.parse(meta.turn_report))
       } catch {}
     }
+    if (meta.pending_steer) return json({ request_id: requestId, status: 'queued', steered: true })
     if (active && driving.get(key) === active && !meta.active_running && !meta.lease_fresh) {
       await reclaimZombieDrive(key, active)
       active = undefined

@@ -1696,6 +1696,18 @@ export function compose<E extends Env>(
       if (queued) return meta
       if (
         request.request_id !== undefined &&
+        this.tables.has('pending_steers') &&
+        this.ctx.storage.sql
+          .exec(
+            'SELECT 1 FROM pending_steers WHERE scope = ? AND request_id = ? LIMIT 1',
+            request.scope,
+            request.request_id,
+          )
+          .toArray().length > 0
+      )
+        return { ...meta, pending_steer: true }
+      if (
+        request.request_id !== undefined &&
         ((this.isLeaseActive() && this.leaseRequestId === request.request_id) ||
           (this.recovering && this.lastActiveRequestId === request.request_id))
       ) {
