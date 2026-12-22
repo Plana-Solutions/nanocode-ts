@@ -2859,6 +2859,8 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           await releaseChildAlarm(ref)
           return report
         }
+        if (driven.retry) throw new Error('turn requires reopen')
+
         sliceSteps++
         await syncHands(runtime, ref, scope)
         await settleSteering(ref)
@@ -2889,7 +2891,6 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           }
         }
 
-        if (driven.retry) throw new Error('turn requires reopen')
         if (driven.finished) {
           if (ref.pendingSteers.length > 0) {
             const followups = ref.pendingSteers.splice(0)

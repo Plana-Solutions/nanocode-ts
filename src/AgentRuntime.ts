@@ -4444,8 +4444,9 @@ async function create(
       let result: Contracts.Driven
       try {
         result = (await internal.command('drive', { next })) as Contracts.Driven
-      } catch {
-        result = { retry: true }
+      } catch (error) {
+        await self.dispose().catch(() => undefined)
+        throw error
       }
       const status = result.finished?.report.status
       if (status === 'completed') state.counters.completed++
