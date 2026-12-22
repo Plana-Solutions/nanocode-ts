@@ -124,7 +124,10 @@ export function create(options: create.Options = {}): Cells {
     }
   }
 
-  const settled = async (cell: Cell, timing: { since: number; yieldMs: number }): Promise<Report> => {
+  const settled = async (
+    cell: Cell,
+    timing: { since: number; yieldMs: number },
+  ): Promise<Report> => {
     const { since, yieldMs } = timing
     if (cell.done || cell.yielded) {
       cell.yielded = false
