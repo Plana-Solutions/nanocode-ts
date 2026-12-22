@@ -2244,8 +2244,12 @@ async function create(
               prepared = new Uint8Array(cell.buffer, cell.byteOffset, cell.byteLength)
             } else if (typeof cell === 'string') {
               prepared = Utf8.ascii(cell) ? cell : state.encoder.encode(cell)
+            } else if (typeof cell === 'number') {
+              prepared = String(cell)
             } else {
-              throw new Error('SQL host returned a value that is neither text, bytes nor null')
+              throw new Error(
+                'SQL host returned a value that is neither text, number, bytes nor null',
+              )
             }
             cells.push(prepared)
             if (prepared !== null) length += prepared.length
@@ -3207,8 +3211,12 @@ async function create(
               prepared = new Uint8Array(cell.buffer, cell.byteOffset, cell.byteLength)
             } else if (typeof cell === 'string') {
               prepared = Utf8.ascii(cell) ? cell : state.encoder.encode(cell)
+            } else if (typeof cell === 'number') {
+              prepared = String(cell)
             } else {
-              throw new Error('SQL host returned a value that is neither text, bytes nor null')
+              throw new Error(
+                'SQL host returned a value that is neither text, number, bytes nor null',
+              )
             }
             cells.push(prepared)
             if (prepared !== null) length += prepared.length
