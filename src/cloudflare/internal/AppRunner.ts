@@ -5429,12 +5429,11 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     }
     if (message === undefined) return report
 
-    const original = (report.ok as { usage?: Record<string, unknown> } | undefined)?.usage
-    const cost: Record<string, unknown> = {}
-    if (original && Object.entries(usage).every(([key, count]) => original[key] === count)) {
-      if ('cost_status' in original) cost.cost_status = original.cost_status
-      if ('estimated_cost' in original) cost.estimated_cost = original.estimated_cost
-    }
+    const answer = report.ok || undefined
+    const original = answer?.usage
+    const coversCalls =
+      original &&
+      (Object.keys(usage) as (keyof typeof usage)[]).every((key) => original[key] >= usage[key])
 
     return {
       ok: {
@@ -5442,8 +5441,8 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         // A Codex turn's logged model calls carry no model (its gate log keeps only the response's
         // id and output), so the model the turn was submitted with stands in.
         model: typeof model === 'string' ? model : submittedModel,
-        message,
-        usage: { ...usage, ...cost },
+        message: answer?.message ?? message,
+        usage: coversCalls ? original : usage,
       },
       request_id: report.request_id,
       status: report.status,
