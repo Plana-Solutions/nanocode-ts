@@ -4,6 +4,7 @@ import * as InstructionsCache from './internal/InstructionsCache.ts'
 import * as Remote from './Remote.ts'
 import * as Published from './internal/Published.ts'
 import * as Resume from './internal/Resume.ts'
+import * as Usage from './internal/Usage.ts'
 import * as Utf8 from './internal/Utf8.ts'
 import * as WasmModule from './internal/WasmModule.ts'
 import * as Timing from './Timing.ts'
@@ -4541,25 +4542,35 @@ async function create(
 
     subagents: {
       async agents(): Promise<Contracts.AgentDirectoryEntry[]> {
-        return (await internal.command('agents', {})) as Contracts.AgentDirectoryEntry[]
+        return ((await internal.command('agents', {})) as Usage.AgentDirectoryEntry[]).map(
+          Usage.agent,
+        )
       },
 
       async agentsPage(options: {
         after?: number | undefined
         limit: number
       }): Promise<Contracts.AgentDirectoryPage> {
-        return (await internal.command('agents_page', {
+        const page = (await internal.command('agents_page', {
           after_agent_id: options.after,
           limit: options.limit,
-        })) as Contracts.AgentDirectoryPage
+        })) as Omit<Contracts.AgentDirectoryPage, 'agents'> & {
+          agents: Usage.AgentDirectoryEntry[]
+        }
+
+        return { ...page, agents: page.agents.map(Usage.agent) }
       },
 
       async close(agent_id: number): Promise<Contracts.AgentSummary[]> {
-        return (await internal.command('close', { agent_id })) as Contracts.AgentSummary[]
+        return ((await internal.command('close', { agent_id })) as Usage.AgentSummary[]).map(
+          Usage.agent,
+        )
       },
 
       async interrupt(agent_id: number): Promise<Contracts.AgentSummary[]> {
-        return (await internal.command('interrupt', { agent_id })) as Contracts.AgentSummary[]
+        return ((await internal.command('interrupt', { agent_id })) as Usage.AgentSummary[]).map(
+          Usage.agent,
+        )
       },
 
       async sendUserMessage(
@@ -4587,10 +4598,12 @@ async function create(
         agent_id: number,
         budget_usd: number | null,
       ): Promise<Contracts.AgentSummary> {
-        return (await internal.command('set_budget', {
-          agent_id,
-          budget_usd,
-        })) as Contracts.AgentSummary
+        return Usage.agent(
+          (await internal.command('set_budget', {
+            agent_id,
+            budget_usd,
+          })) as Usage.AgentSummary,
+        )
       },
     },
 

@@ -5440,7 +5440,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         session_id: sessionId,
         // A Codex turn's logged model calls carry no model (its gate log keeps only the response's
         // id and output), so the model the turn was submitted with stands in.
-        model: model ?? submittedModel,
+        model: typeof model === 'string' ? model : submittedModel,
         message,
         usage: { ...usage, ...cost },
       },

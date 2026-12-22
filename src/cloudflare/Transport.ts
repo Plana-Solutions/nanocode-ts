@@ -5,6 +5,7 @@ import * as ServerEvents from '../client/ServerEvents.ts'
 import type * as Transcript from '../client/Transcript.ts'
 import * as ClientTransport from '../client/Transport.ts'
 import type * as Contracts from '../Contracts.ts'
+import * as Usage from '../internal/Usage.ts'
 
 export type Session = {
   cursor?: number
@@ -458,23 +459,23 @@ export function create(options: create.Options): create.ReturnType {
         if (!state.id) return []
         return (
           (await control('subagents', options.signal ? { signal: options.signal } : {})) as {
-            agents: Contracts.AgentDirectoryEntry[]
+            agents: Usage.AgentDirectoryEntry[]
           }
-        ).agents
+        ).agents.map(Usage.agent)
       },
       async close(id) {
         return (
           (await control(`subagents/${id}/close`, { method: 'POST' })) as {
-            agents: Contracts.AgentSummary[]
+            agents: Usage.AgentSummary[]
           }
-        ).agents
+        ).agents.map(Usage.agent)
       },
       async interrupt(id) {
         return (
           (await control(`subagents/${id}/interrupt`, { method: 'POST' })) as {
-            agents: Contracts.AgentSummary[]
+            agents: Usage.AgentSummary[]
           }
-        ).agents
+        ).agents.map(Usage.agent)
       },
       async sendUserMessage(id, options) {
         return (await control(`subagents/${id}/messages`, {
