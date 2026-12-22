@@ -408,6 +408,7 @@ type RunnerRef<E extends App.Env> = {
     | ((outcome: { producedOutput: boolean; stalled: boolean }) => void)
     | undefined
   pendingSteers: Lease.PendingSteer[]
+  observed?: ObservedTurn | undefined
   published: (events: Contracts.LoggedEvent[], bytes: number[]) => void
   turnProgressObserver?: ((events: readonly Contracts.LoggedEvent[]) => void) | undefined
   releaseHands: () => void
@@ -486,6 +487,86 @@ async function countPriorModelCalls(
     if (!page.has_more || page.next_cursor <= cursor || page.next_cursor >= after) return counts
     cursor = page.next_cursor
   }
+}
+
+function fitsReport(text: string, limit: number): boolean {
+  return text.length * 3 <= limit || (text.length <= limit && encoder.encode(text).byteLength <= limit)
+}
+
+function emptyUsage() {
+  return {
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: 0,
+    reasoning_output_tokens: 0,
+    total_tokens: 0,
+  }
+}
+
+type CallUsage = ReturnType<typeof emptyUsage>
+
+function addUsage(usage: CallUsage, payload: Record<string, unknown>): void {
+  const called = (payload.usage ?? {}) as {
+    input_tokens?: number
+    input_tokens_details?: { cache_write_tokens?: number; cached_tokens?: number }
+    output_tokens?: number
+    output_tokens_details?: { reasoning_tokens?: number }
+    total_tokens?: number
+  }
+  usage.input_tokens += called.input_tokens ?? 0
+  usage.cached_input_tokens += called.input_tokens_details?.cached_tokens ?? 0
+  usage.cache_write_input_tokens += called.input_tokens_details?.cache_write_tokens ?? 0
+  usage.output_tokens += called.output_tokens ?? 0
+  usage.reasoning_output_tokens += called.output_tokens_details?.reasoning_tokens ?? 0
+  usage.total_tokens += called.total_tokens ?? 0
+}
+
+function coversCalls(original: Contracts.TurnReportUsage, usage: CallUsage): boolean {
+  return (Object.keys(usage) as (keyof CallUsage)[]).every((key) => original[key] >= usage[key])
+}
+
+type ObservedTurn = {
+  first: number
+  last: number
+  message: boolean
+  model?: string
+  requestId: string
+  usage: CallUsage
+}
+
+function observeTurn(
+  current: ObservedTurn | undefined,
+  events: readonly Contracts.LoggedEvent[],
+): ObservedTurn | undefined {
+  for (const entry of events) {
+    if (!entry.request_id || entry.seq <= 0) return undefined
+    if (!current || current.requestId !== entry.request_id || current.last + 1 !== entry.seq) {
+      current = {
+        first: entry.seq,
+        last: entry.seq,
+        message: false,
+        requestId: entry.request_id,
+        usage: emptyUsage(),
+      }
+    }
+    current.last = entry.seq
+    const type = Published.agentType(entry)
+    if (type !== undefined && type !== 'model.call.completed' && type !== 'assistant.message')
+      continue
+    const outer = parseEventObject(entry.event)
+    if (outer?.source !== 'agent') continue
+    const inner = outer.event as { type?: string; payload?: Record<string, unknown> } | undefined
+    if (inner?.type === 'assistant.message' && typeof inner.payload?.text === 'string')
+      current.message = true
+    if (inner?.type !== 'model.call.completed') continue
+    const payload = inner.payload
+    if (!payload?.usage || typeof payload.model !== 'string' || isReplayedModelCall(payload))
+      return undefined
+    current.model = payload.model
+    addUsage(current.usage, payload)
+  }
+  return current
 }
 
 function extractSubagentEvents(
@@ -1611,13 +1692,14 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       view,
       env,
       ref.metadata.codex_calls,
+      ref.observed,
     ).catch(() => view.report)
     if (unfinishedStatuses.has(full.status)) {
       await ref.flushDeferredGate?.().catch(() => undefined)
       return
     }
     const serialized = JSON.stringify(full)
-    const fitsValueLimit = encoder.encode(serialized).byteLength <= valueLimit
+    const fitsValueLimit = fitsReport(serialized, valueLimit)
     const deferred = ref.deferredGate
     let piggybacked = false
     if (
@@ -3317,7 +3399,10 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         return { events, bytes }
       })
 
+    ref.observed = undefined
     ref.published = (events, bytes) => {
+      if ((ref.descriptor.provider ?? 'claude') === 'claude')
+        ref.observed = observeTurn(ref.observed, events)
       ref.turnProgressObserver?.(events)
       captureRunConfig(ref, events)
       const codexCalls = captureCodexCalls(ref, events)
@@ -5427,6 +5512,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     turn: Contracts.TurnView,
     env: E,
     codexCalls?: string | undefined,
+    observed?: ObservedTurn | undefined,
   ): Promise<Contracts.TurnReport> {
     const report = turn.report
     if (report.status !== 'completed') return report
@@ -5434,16 +5520,31 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     const provider = (
       typeof metadata.provider === 'string' ? metadata.provider : 'claude'
     ) as Contracts.ModelProvider
+    const answer = report.ok || undefined
+    const original = answer?.usage
+    if (
+      provider === 'claude' &&
+      !codexCalls &&
+      observed?.message &&
+      observed.requestId === report.request_id &&
+      observed.first === turn.first_seq &&
+      observed.last === turn.last_seq &&
+      observed.model &&
+      observed.model === answer?.model &&
+      typeof answer.message === 'string' &&
+      original &&
+      coversCalls(original, observed.usage)
+    ) {
+      return {
+        ok: { session_id: sessionId, model: observed.model, message: answer.message, usage: original },
+        request_id: report.request_id,
+        status: report.status,
+      }
+    }
+
     const submittedModel =
       typeof metadata.model === 'string' ? metadata.model : defaultModel(env, provider)
-    const usage = {
-      input_tokens: 0,
-      cached_input_tokens: 0,
-      cache_write_input_tokens: 0,
-      output_tokens: 0,
-      reasoning_output_tokens: 0,
-      total_tokens: 0,
-    }
+    const usage = emptyUsage()
     let message: string | undefined
     let model: unknown
     let after = 0
@@ -5461,31 +5562,13 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           message = payload.text
         else if (inner?.type === 'model.call.completed') {
           model = payload.model
-          const called = (payload.usage ?? {}) as {
-            input_tokens?: number
-            input_tokens_details?: { cache_write_tokens?: number; cached_tokens?: number }
-            output_tokens?: number
-            output_tokens_details?: { reasoning_tokens?: number }
-            total_tokens?: number
-          }
-          usage.input_tokens += called.input_tokens ?? 0
-          usage.cached_input_tokens += called.input_tokens_details?.cached_tokens ?? 0
-          usage.cache_write_input_tokens += called.input_tokens_details?.cache_write_tokens ?? 0
-          usage.output_tokens += called.output_tokens ?? 0
-          usage.reasoning_output_tokens += called.output_tokens_details?.reasoning_tokens ?? 0
-          usage.total_tokens += called.total_tokens ?? 0
+          addUsage(usage, payload)
         }
       }
       if (!page.has_more || page.next_cursor <= after) break
       after = page.next_cursor
     }
     if (message === undefined) return report
-
-    const answer = report.ok || undefined
-    const original = answer?.usage
-    const coversCalls =
-      original &&
-      (Object.keys(usage) as (keyof typeof usage)[]).every((key) => original[key] >= usage[key])
 
     return {
       ok: {
@@ -5494,7 +5577,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         // id and output), so the model the turn was submitted with stands in.
         model: typeof model === 'string' ? model : submittedModel,
         message: answer?.message ?? message,
-        usage: coversCalls ? original : usage,
+        usage: original && coversCalls(original, usage) ? original : usage,
       },
       request_id: report.request_id,
       status: report.status,
@@ -5520,34 +5603,6 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
         await reclaimZombieDrive(key, active)
         active = undefined
       }
-    }
-    const held = active ? undefined : warm.get(key)
-    if (held && held.runtime.reusable) {
-      held.ref.env = env
-      held.ref.stub = stub
-      const found = await withWarmRead(key, held.runtime, async () => {
-        const turn = await held.runtime.turn(scope, requestId).catch(() => null)
-        if (turn?.report.status === 'completed' && !turn.report.ok) {
-          const meta = Lease.alive(
-            await stub.readOpen({ request_id: requestId, scope, skip_read_ahead: true }),
-          )
-          if (meta.turn_report !== undefined)
-            return JSON.parse(meta.turn_report) as Contracts.TurnReport
-        }
-        return (
-          turn &&
-          reported(
-            held.runtime,
-            scope,
-            held.sessionId,
-            pageSize,
-            turn,
-            env,
-            held.metadata.codex_calls,
-          )
-        )
-      })
-      if (found && !unfinishedStatuses.has(found.status)) return json(found)
     }
     const meta = Lease.alive(await stub.readOpen({ request_id: requestId, scope }))
     if (meta.turn_report !== undefined) {
@@ -5620,7 +5675,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     if (!found) return json({ error: 'request not found' }, 404)
     if (!unfinishedStatuses.has(found.report.status) && stub.saveTurnReport) {
       const serialized = JSON.stringify(found.report)
-      if (encoder.encode(serialized).byteLength <= valueLimit) {
+      if (fitsReport(serialized, valueLimit)) {
         await stub
           .saveTurnReport({
             report: serialized,
