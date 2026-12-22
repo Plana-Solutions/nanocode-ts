@@ -910,6 +910,14 @@ export function extractTurnShape(
 
 const retireTimeoutMs = 2_000
 
+class ReopenError extends Error {
+  override readonly name = 'AppRunner.ReopenError'
+}
+
+function requiresReopen(error: unknown): boolean {
+  return error instanceof RemoteSql.StaleLeaseError || error instanceof ReopenError
+}
+
 function settledWithin(promise: Promise<unknown>, ms = retireTimeoutMs): Promise<void> {
   return new Promise((resolve) => {
     let done = false
@@ -2862,7 +2870,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           await releaseChildAlarm(ref)
           return report
         }
-        if (driven.retry) throw new Error('turn requires reopen')
+        if (driven.retry) throw new ReopenError('turn requires reopen')
 
         sliceSteps++
         await syncHands(runtime, ref, scope)
@@ -2932,7 +2940,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           if (submitted.submitted === 'accepted') {
             for (;;) {
               const driven = await runtime.drive(steer.request_id)
-              if (driven.retry) throw new Error('turn requires reopen')
+              if (driven.retry) throw new ReopenError('turn requires reopen')
               if (driven.finished) {
                 await persistTurnReport({
                   env: ref.env,
@@ -4108,9 +4116,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
             scope,
             sessionId: begun.session_id,
           }).catch(async (error: unknown) => {
-            await runtime.dispose().catch(() => undefined)
-            runtimeIsolateIds.delete(runtime)
-            IsolateMemory.unregister(isolateId)
+            await retireRuntime(ref, runtime)
             throw error
           })
           await drainDelivery.flush()
@@ -4287,9 +4293,14 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     ctx.waitUntil(
       active.done
         .then(async () => {
-          if (driving.has(key) || warm.get(key) !== session || !session.runtime.reusable) return
-          const turn = await session.runtime.turn(scope, requestId).catch(() => null)
-          if (!turn || !unfinishedStatuses.has(turn.report.status)) return
+          const available = () =>
+            !driving.has(key) && warm.get(key) === session && session.runtime.reusable
+          if (!available()) return
+
+          const turn = await withWarmRead(key, session.runtime, () =>
+            session.runtime.turn(scope, requestId).catch(() => null),
+          )
+          if (!turn || !unfinishedStatuses.has(turn.report.status) || !available()) return
           if (env.SELF) {
             await evict(key, session)
             await stub.armRecoveryAlarm({ delay_ms: 0, handoff: true })
@@ -4299,9 +4310,11 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           session.ref.env = env
           session.ref.stub = stub
           session.ref.waitUntil = (promise) => ctx.waitUntil(promise)
-          if (descriptor.thinking !== undefined) {
-            await session.runtime.setThinking(descriptor.thinking)
-            session.ref.descriptor.thinking = descriptor.thinking
+          const thinking = descriptor.thinking
+          if (thinking !== undefined) {
+            await withWarmRead(key, session.runtime, () => session.runtime.setThinking(thinking))
+            if (!available()) return
+            session.ref.descriptor.thinking = thinking
           }
           session.remoteSql.commitNext({ clear_pending_turn: requestId })
           await driveToCompletion({
@@ -4388,17 +4401,26 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       status?: number
     }> => {
       for (let attempt = 0; attempt < 3; attempt++) {
-        const acquired = await acquireSession({
-          active: true,
-          descriptor,
-          env,
-          forceBegin: attempt > 0,
-          input,
-          key,
-          requestId,
-          scope,
-          stub,
-        })
+        let acquired: Awaited<ReturnType<typeof acquireSession>>
+        try {
+          acquired = await acquireSession({
+            active: true,
+            descriptor,
+            env,
+            forceBegin: attempt > 0,
+            input,
+            key,
+            requestId,
+            scope,
+            stub,
+          })
+        } catch (error) {
+          if (error instanceof RemoteSql.StaleLeaseError && error.deleted)
+            return { error: json({ error: 'session deleted' }, 410) }
+          if (!requiresReopen(error)) throw error
+          if (attempt < 2) continue
+          return { error: json({ error: 'runner lease moved; retry request' }, 409) }
+        }
         if (acquired.error) return { error: acquired.error }
         const session = acquired.session!
         session.ref.waitUntil = ctx ? (promise) => ctx.waitUntil(promise) : undefined
@@ -4525,9 +4547,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
           await evict(key, session)
           if (error instanceof RemoteSql.StaleLeaseError && error.deleted)
             return { error: json({ error: 'session deleted' }, 410) }
-          const moved =
-            error instanceof RemoteSql.StaleLeaseError ||
-            (error instanceof Error && error.message === 'turn requires reopen')
+          const moved = requiresReopen(error)
           if (moved && streamed)
             return {
               code: 'lease_moved',
@@ -4946,9 +4966,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
             await evict(key, session)
             if (error instanceof RemoteSql.StaleLeaseError && error.deleted)
               return json({ error: 'session deleted' }, 410)
-            const moved =
-              error instanceof RemoteSql.StaleLeaseError ||
-              (error instanceof Error && error.message === 'turn requires reopen')
+            const moved = requiresReopen(error)
             if (moved) {
               if (attempt === 0) continue
               return json({ error: 'runner lease moved; retry request' }, 409)
@@ -5551,7 +5569,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
     const queuedTurn = meta.pending_turns.find((entry) => entry.request_id === requestId)
     if (queuedTurn) {
       if (!meta.lease_fresh && !driving.has(key) && !resuming.has(key)) {
-        if (ctx && env.SELF) {
+        if (env.SELF) {
           // Delegate recovery to DO alarm() -> streaming SELF /recover so long turns never get
           // trapped inside Cloudflare Workers' 30s post-response ctx.waitUntil cap.
           await stub.armRecoveryAlarm({ delay_ms: 0 }).catch(() => undefined)
@@ -5571,7 +5589,9 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       }
       const updated = warm.get(key)
       if (updated?.runtime.reusable) {
-        const refreshed = await updated.runtime.turn(scope, requestId).catch(() => null)
+        const refreshed = await withWarmRead(key, updated.runtime, () =>
+          updated.runtime.turn(scope, requestId).catch(() => null),
+        )
         if (refreshed) return json(refreshed.report)
       }
       return json({ request_id: requestId, status: 'queued' })
@@ -5611,7 +5631,7 @@ export function create<E extends App.Env>(options: create.Options<E>): create.Re
       }
     }
     if (unfinishedStatuses.has(found.report.status) && !meta.lease_fresh && !driving.has(key)) {
-      if (ctx && env.SELF) {
+      if (env.SELF) {
         await stub.armRecoveryAlarm({ delay_ms: 0 }).catch(() => undefined)
       } else if (ctx) {
         ctx.waitUntil(
