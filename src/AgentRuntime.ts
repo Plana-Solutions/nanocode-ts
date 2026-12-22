@@ -1,3 +1,4 @@
+import * as Base64 from './internal/Base64.ts'
 import * as Contracts from './Contracts.ts'
 import * as Mcp from './Mcp.ts'
 import * as InstructionsCache from './internal/InstructionsCache.ts'
@@ -4972,24 +4973,6 @@ function shellQuote(text: string): string {
 
 const FILE_CHUNK = 600_000
 
-function decodeBase64(text: string): Uint8Array {
-  if ('fromBase64' in Uint8Array && typeof Uint8Array.fromBase64 === 'function')
-    return Uint8Array.fromBase64(text)
-
-  const binary = atob(text)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
-  return bytes
-}
-
-function encodeBase64(bytes: Uint8Array): string {
-  if ('toBase64' in bytes && typeof bytes.toBase64 === 'function') return bytes.toBase64()
-
-  let binary = ''
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!)
-  return btoa(binary)
-}
-
 async function shellBytes(
   workspace: Contracts.WorkspaceHost,
   command: string,
@@ -5003,7 +4986,7 @@ async function shellBytes(
       result.stderr.trim() || command.split(' ')[0] + ' exited with ' + result.exit_code,
     )
   return {
-    bytes: decodeBase64(result.stdout.trim()),
+    bytes: Base64.decode(result.stdout.trim()),
     truncated: result.truncated,
   }
 }
@@ -5019,7 +5002,7 @@ export async function readBytes(
   )
   if (whole.exit_code !== 0)
     throw new Error(whole.stderr.trim() || 'base64 exited with ' + whole.exit_code)
-  if (!whole.truncated) return decodeBase64(whole.stdout.trim())
+  if (!whole.truncated) return Base64.decode(whole.stdout.trim())
   const size = await workspace.run(
     { command: 'wc -c < ' + shellQuote(path), cwd: '/', timeout_ms: null },
     new AbortController().signal,
@@ -5061,7 +5044,7 @@ export async function writeBytes(
         shellQuote(path),
       cwd: '/',
       timeout_ms: null,
-      stdin: encodeBase64(data),
+      stdin: Base64.encode(data),
     },
     new AbortController().signal,
   )

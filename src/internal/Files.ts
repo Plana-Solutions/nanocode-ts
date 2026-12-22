@@ -1,3 +1,4 @@
+import * as Base64 from './Base64.ts'
 import type { FileKind, FileSystem } from '../bash/FileSystem.ts'
 import type { PromptFile } from '../Contracts.ts'
 
@@ -197,15 +198,8 @@ export async function upload(
   return { name: chosen, path, type: sniff(bytes).split(';')[0]!, size: bytes.length }
 }
 
-function base64(bytes: Uint8Array): string {
-  let binary = ''
-  for (let index = 0; index < bytes.length; index += 0x8000)
-    binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
-  return btoa(binary)
-}
-
 export function dataUrl(bytes: Uint8Array, type = sniff(bytes)): string {
-  return 'data:' + type + ';base64,' + base64(bytes)
+  return 'data:' + type + ';base64,' + Base64.encode(bytes)
 }
 
 export type PromptMedia = { images: string[]; files: PromptFile[] }
