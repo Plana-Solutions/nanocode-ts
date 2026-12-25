@@ -1,0 +1,74 @@
+name: build-upstream
+
+# Builds one unmodified commit of nanocodexyz/nanocode-ts with its own scripts and publishes the
+# package here. The steps are upstream's release.mjs without its publish target.
+on:
+  push:
+    branches: ['build/upstream-*']
+
+permissions: {}
+
+env:
+  UPSTREAM: 6c7052afcde6b83c63ca5120838db9a599571964
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: nanocode-ts
+          persist-credentials: false
+          repository: nanocodexyz/nanocode-ts
+          ref: ${{ env.UPSTREAM }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - id: plan
+        working-directory: nanocode-ts
+        run: |
+          echo "fingerprint=$(node scripts/wasm.mjs)" >> "$GITHUB_OUTPUT"
+          echo "sdk=$(jq -r .revision sdk-revision.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: nanocodex
+          persist-credentials: false
+          repository: nanocodexyz/nanocode
+          ref: ${{ steps.plan.outputs.sdk }}
+      - working-directory: nanocode-ts
+        run: |
+          sudo rm -rf /opt/ghc /usr/local/.ghcup /usr/local/lib/android /usr/share/dotnet
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --target wasm32-unknown-unknown
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          sudo bash /tmp/llvm.sh 22
+      - working-directory: nanocode-ts
+        env:
+          NANOCODE_CC: /usr/lib/llvm-22/bin/clang
+        run: |
+          npm ci --ignore-scripts
+          node scripts/build.mjs
+          npm run prepare
+          node scripts/measure-reopen.ts
+          node scripts/measure-reopen.ts --workload uncompacted
+          node scripts/drill.ts
+          npm run check:types
+          git diff --exit-code HEAD
+      - working-directory: nanocode-ts
+        env:
+          FINGERPRINT: ${{ steps.plan.outputs.fingerprint }}
+          SDK: ${{ steps.plan.outputs.sdk }}
+        run: |
+          short=${UPSTREAM::7}
+          mkdir "$RUNNER_TEMP/out"
+          packed=$(npm pack --ignore-scripts --silent --pack-destination "$RUNNER_TEMP/out" | tail -1)
+          mv "$RUNNER_TEMP/out/$packed" "$RUNNER_TEMP/out/nanocode-ts-$short.tgz"
+          gh release create "build-$short" "$RUNNER_TEMP/out/nanocode-ts-$short.tgz" \
+            --repo "$GITHUB_REPOSITORY" --target "$UPSTREAM" --latest=false \
+            --title "nanocode-ts $short (unmodified upstream)" \
+            --notes "Unmodified nanocodexyz/nanocode-ts $UPSTREAM against SDK $SDK, WASM build $FINGERPRINT."
